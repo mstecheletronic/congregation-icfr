@@ -46,10 +46,10 @@ export function useLiveStreamsRepository() {
     const recorded: RecordedStream[] = []
 
     for (const item of snap.docs) {
-      const data = item.data() as Record<string, any>
+      const data = item.data() as Record<string, unknown>
 
       if (data.status === 'live' && !current) {
-        const { status, ...rest } = data
+        const { status: _status, ...rest } = data
         current = {
           ...rest,
           id: item.id,
@@ -57,7 +57,7 @@ export function useLiveStreamsRepository() {
       }
 
       if (data.status === 'recorded') {
-        const { status, startedAt, ...rest } = data
+        const { status: _status, startedAt: _startedAt, ...rest } = data
         recorded.push({
           ...rest,
           id: item.id,
