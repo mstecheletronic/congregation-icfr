@@ -5,9 +5,140 @@ definePageMeta({
   layout: 'default',
 })
 
-const store = usePublicLiveStreamStore()
+// ==========================================
+// CONFIGURAÇÃO DA TRANSMISSÃO AO VIVO (AGORA)
+// ==========================================
+const AGORA_APP_ID = 'f2e2d3710a954cac835aadd35b969bac'
+const AGORA_CHANNEL = 'icfr-ao-vivo'
+const AGORA_TOKEN =
+  '007eJxTYJjc/HFLvaBrWc0RpgLLqTe+LrvIeOXcTcMy1uXz7D7WeasqMKQZpRqlGJsbGiRampokJyZbGJsmJqakGJsmWZpZJiUmG67SyG4IZGQQ3Z3AzMTACIYgPg9DZnJakW5ivm5ZZlk+AwMTXIaFwdDAwBAA1IgkYw=='
+const AGORA_UID = 1001
 
-const { isLive, currentStream, filteredRecorded, activeTab, setTab } = useLiveStreams()
+const liveStatus = ref<'idle' | 'transmissor' | 'espectador'>('idle')
+const videoContainer = ref<HTMLElement | null>(null)
+const senhaTransmissao = ref('')
+const mostrarSenha = ref(false)
+const carregandoLive = ref(false)
+const cameraTraseira = ref(true)
+
+let agoraClient: any = null
+let localTracks: any[] = []
+
+function carregarSdkAgora(): Promise<any> {
+  return new Promise((resolve, reject) => {
+    if ((window as any).AgoraRTC) {
+      return resolve((window as any).AgoraRTC)
+    }
+    const script = document.createElement('script')
+    script.src = 'https://agora.io'
+    script.onload = () => resolve((window as any).AgoraRTC)
+    script.onerror = () => reject(new Error('Falha ao carregar o motor de vídeo.'))
+    document.head.appendChild(script)
+  })
+}
+
+async function iniciarTransmissao() {
+  if (senhaTransmissao.value !== 'ICFR2026') {
+    alert('Senha incorreta! Apenas a equipe autorizada pode iniciar a transmissão.')
+    return
+  }
+
+  try {
+    carregandoLive.value = true
+    const AgoraRTC = await carregarSdkAgora()
+    agoraClient = AgoraRTC.createClient({ mode: 'live', codec: 'vp8' })
+    await agoraClient.setClientRole('host')
+
+    await agoraClient.join(AGORA_APP_ID, AGORA_CHANNEL, AGORA_TOKEN, AGORA_UID)
+
+    const [audioTrack, videoTrack] = await AgoraRTC.createMicrophoneAndCameraTracks(
+      {},
+      { facingMode: cameraTraseira.value ? 'environment' : 'user' }
+    )
+
+    localTracks = [audioTrack, videoTrack]
+    liveStatus.value = 'transmissor'
+    mostrarSenha.value = false
+
+    await nextTick()
+    if (videoContainer.value) {
+      videoTrack.play(videoContainer.value)
+    }
+
+    await agoraClient.publish([audioTrack, videoTrack])
+  } catch (err: any) {
+    alert('Erro ao iniciar câmera: ' + (err.message || err))
+  } finally {
+    carregandoLive.value = false
+  }
+}
+
+async function alternarCamera() {
+  if (liveStatus.value !== 'transmissor' || !localTracks[1]) return
+  try {
+    cameraTraseira.value = !cameraTraseira.value
+    await localTracks[1].setDevice(cameraTraseira.value ? 'environment' : 'user')
+  } catch {
+    alert('Não foi possível trocar a câmera neste navegador.')
+  }
+}
+
+async function assistirAoVivo() {
+  try {
+    carregandoLive.value = true
+    const AgoraRTC = await carregarSdkAgora()
+    agoraClient = AgoraRTC.createClient({ mode: 'live', codec: 'vp8' })
+    await agoraClient.setClientRole('audience')
+
+    agoraClient.on('user-published', async (user: any, mediaType: string) => {
+      await agoraClient.subscribe(user, mediaType)
+      if (mediaType === 'video') {
+        await nextTick()
+        if (videoContainer.value) {
+          user.videoTrack.play(videoContainer.value)
+        }
+      }
+      if (mediaType === 'audio') {
+        user.audioTrack.play()
+      }
+    })
+
+    agoraClient.on('user-unpublished', () => {
+      alert('A transmissão ao vivo foi encerrada.')
+      encerrarOuSair()
+    })
+
+    await agoraClient.join(AGORA_APP_ID, AGORA_CHANNEL, AGORA_TOKEN, null)
+    liveStatus.value = 'espectador'
+  } catch (err: any) {
+    alert('Nenhuma transmissão ativa ou erro de conexão: ' + (err.message || err))
+  } finally {
+    carregandoLive.value = false
+  }
+}
+
+async function encerrarOuSair() {
+  localTracks.forEach((track) => {
+    track.stop()
+    track.close()
+  })
+  localTracks = []
+  if (agoraClient) {
+    await agoraClient.leave()
+    agoraClient = null
+  }
+  liveStatus.value = 'idle'
+}
+
+onUnmounted(() => {
+  encerrarOuSair()
+})
+
+// ==========================================
+// CÓDIGO ORIGINAL DO SITE (FILTROS E GRAVAÇÕES)
+// ==========================================
+const store = usePublicLiveStreamStore()
+const { isLive, filteredRecorded, activeTab, setTab } = useLiveStreams()
 
 const searchQuery = ref('')
 const activityFilter = ref('All Church Activities')
@@ -36,22 +167,10 @@ watch(activityFilter, (v) => {
   store.setFilter(v)
 })
 
-function onWatchRecorded() {
-  setTab('recorded')
-
-  nextTick(() => {
-    document.getElementById('streams-grid')?.scrollIntoView({
-      behavior: 'smooth',
-    })
-  })
-}
-
-// Player das gravações
 const playing = ref<RecordedStream | null>(null)
 
 const playerOpen = computed({
   get: () => playing.value !== null,
-
   set: (open: boolean) => {
     if (!open) {
       playing.value = null
@@ -75,13 +194,13 @@ function watchReplay(stream: RecordedStream) {
 const howToSteps = [
   {
     number: 1,
-    title: 'Escolha a transmissão',
-    description: 'Quando houver um culto em direto, ele aparecerá automaticamente nesta página.',
+    title: 'Entre na sala ao vivo',
+    description: 'Toque no botão "Assistir Culto Agora" no horário da celebração.',
   },
   {
     number: 2,
-    title: 'Clique para assistir',
-    description: 'Use o botão Assistir Agora para entrar na transmissão do culto.',
+    title: 'Ative o som',
+    description: 'Certifique-se de que o volume do seu telemóvel está ligado para ouvir o louvor e a Palavra.',
   },
   {
     number: 3,
@@ -92,18 +211,13 @@ const howToSteps = [
 
 useSeoMeta({
   title: 'Cultos ao Vivo — ICFR Família Redimida',
-
   description: 'Assista aos cultos ao vivo e às transmissões gravadas da ICFR Família Redimida.',
-
   ogTitle: 'Cultos ao Vivo — ICFR Família Redimida',
-
   ogDescription:
     'Acompanhe os cultos, ensinamentos e transmissões da ICFR Família Redimida — Resgatando vidas para Cristo.',
-
   ogImage: '/images/heroImg.png',
 })
 </script>
-
 <template>
   <div class="bg-white pt-16">
     <!-- Banner -->
@@ -111,7 +225,6 @@ useSeoMeta({
       class="relative min-h-[500px] overflow-hidden bg-cover bg-center py-24"
       style="background-image: url('/images/gallery/icfr-14.jpg')"
     >
-      <!-- Overlay azul escuro -->
       <div
         class="absolute inset-0 bg-gradient-to-r from-[#102A43]/95 via-[#1E3A5F]/82 to-[#102A43]/90"
       ></div>
@@ -123,7 +236,6 @@ useSeoMeta({
             <span
               class="absolute inline-flex h-full w-full rounded-full bg-[#EF4444] opacity-75 animate-ping"
             ></span>
-
             <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#EF4444]"></span>
           </span>
 
@@ -142,13 +254,11 @@ useSeoMeta({
         <div class="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
           <div class="rounded-xl border border-white/20 bg-white/10 px-5 py-3 backdrop-blur">
             <p class="text-sm font-semibold">Culto de Ensino</p>
-
             <p class="text-xs text-white/70">Quinta-feira · 17:30 – 19:30</p>
           </div>
 
           <div class="rounded-xl border border-white/20 bg-white/10 px-5 py-3 backdrop-blur">
             <p class="text-sm font-semibold">Culto de Celebração</p>
-
             <p class="text-xs text-white/70">Domingo · 09:30 – 12:00</p>
           </div>
         </div>
@@ -196,11 +306,10 @@ useSeoMeta({
           @click="setTab('live')"
         >
           <span class="flex items-center gap-2">
-            <span v-if="isLive" class="relative flex h-2 w-2">
+            <span v-if="isLive || liveStatus !== 'idle'" class="relative flex h-2 w-2">
               <span
                 class="absolute inline-flex h-full w-full rounded-full bg-[#EF4444] opacity-75 animate-ping"
               ></span>
-
               <span class="relative inline-flex h-2 w-2 rounded-full bg-[#EF4444]"></span>
             </span>
 
@@ -222,50 +331,141 @@ useSeoMeta({
         </button>
       </div>
 
-      <!-- Ao vivo -->
+      <!-- Aba Ao Vivo -->
       <div v-if="activeTab === 'live'">
-        <div v-if="isLive && currentStream">
-          <LiveNowCard :stream="currentStream" />
+        <div class="rounded-2xl border border-gray-200 bg-gray-900 overflow-hidden shadow-lg">
+          <!-- Tela de Vídeo -->
+          <div
+            ref="videoContainer"
+            class="relative w-full aspect-video max-h-[540px] bg-[#0B192C] flex items-center justify-center text-white"
+          >
+            <div v-if="liveStatus === 'idle'" class="px-6 text-center">
+              <div
+                class="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-white/10"
+              >
+                <Icon icon="heroicons:video-camera" class="h-7 w-7 text-white/80" />
+              </div>
+              <p class="text-base font-semibold text-white">Transmissão Direta ICFR</p>
+              <p class="mt-1 text-xs text-gray-300">
+                Toque em "Assistir Culto Agora" para entrar na sala ao vivo
+              </p>
+            </div>
 
-          <div class="mt-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 class="font-serif text-xl font-bold text-[#1E3A5F]">
-                {{ currentStream.title }}
-              </h2>
+            <!-- Selo AO VIVO -->
+            <div
+              v-if="liveStatus !== 'idle'"
+              class="absolute top-4 left-4 z-10 inline-flex items-center gap-2 rounded-full bg-[#EF4444] px-3 py-1 text-xs font-bold text-white shadow"
+            >
+              <span class="h-2 w-2 rounded-full bg-white animate-pulse"></span>
+              {{ liveStatus === 'transmissor' ? 'TRANSMITINDO' : 'AO VIVO' }}
+            </div>
+          </div>
+                    <!-- Barra de Controles -->
+          <div class="bg-white p-5 sm:p-6">
+            <div v-if="liveStatus === 'idle'" class="flex flex-col gap-4">
+              <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h2 class="font-serif text-xl font-bold text-[#1E3A5F]">
+                    Sala de Transmissão ao Vivo
+                  </h2>
+                  <p class="text-xs text-gray-500 mt-0.5">
+                    Assista diretamente pelo navegador sem precisar instalar outros aplicativos
+                  </p>
+                </div>
 
-              <div class="mt-1 flex items-center gap-3 text-sm text-gray-500">
-                <span class="flex items-center gap-1">
-                  <Icon icon="heroicons:calendar" class="h-4 w-4" />
+                <div class="flex flex-wrap gap-2">
+                  <button
+                    :disabled="carregandoLive"
+                    class="inline-flex items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50 transition-colors"
+                    @click="assistirAoVivo"
+                  >
+                    <Icon icon="heroicons:play" class="h-4 w-4" />
+                    {{ carregandoLive ? 'Conectando...' : 'Assistir Culto Agora' }}
+                  </button>
 
-                  {{ formatDate(new Date(), 'full') }}
-                </span>
+                  <button
+                    v-if="!mostrarSenha"
+                    class="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-300 bg-gray-50 px-4 py-3 text-sm font-medium text-gray-700 hover:bg-gray-100 transition-colors"
+                    @click="mostrarSenha = true"
+                  >
+                    <Icon icon="heroicons:video-camera" class="h-4 w-4" />
+                    Transmitir (Mídia)
+                  </button>
+                </div>
+              </div>
+
+              <!-- Campo de senha -->
+              <div
+                v-if="mostrarSenha"
+                class="flex flex-col gap-2 rounded-xl border border-gray-200 bg-gray-50 p-4 sm:flex-row sm:items-center"
+              >
+                <input
+                  v-model="senhaTransmissao"
+                  type="password"
+                  placeholder="Digite a senha da mídia (ICFR2026)"
+                  class="flex-1 rounded-lg border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-800 outline-none focus:border-[#2563EB]"
+                />
+                <div class="flex gap-2">
+                  <button
+                    :disabled="carregandoLive"
+                    class="rounded-lg bg-[#EF4444] px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-600 disabled:opacity-50"
+                    @click="iniciarTransmissao"
+                  >
+                    {{ carregandoLive ? 'Abrindo câmera...' : 'Iniciar Câmera' }}
+                  </button>
+                  <button
+                    class="rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-600 hover:bg-gray-100"
+                    @click="mostrarSenha = false"
+                  >
+                    Cancelar
+                  </button>
+                </div>
               </div>
             </div>
 
-            <a
-              href="#"
-              target="_blank"
-              rel="noopener"
-              class="shrink-0 inline-flex items-center gap-2 rounded-full bg-[#2563EB] px-6 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 transition-colors"
-              aria-label="Assistir transmissão agora"
+            <!-- Controles durante a live -->
+            <div
+              v-else
+              class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
             >
-              Assistir Agora
+              <p class="text-sm font-medium text-gray-700">
+                {{
+                  liveStatus === 'transmissor'
+                    ? 'Você está transmitindo ao vivo pela câmera deste dispositivo.'
+                    : 'Você está assistindo à transmissão ao vivo da ICFR Família Redimida.'
+                }}
+              </p>
 
-              <Icon icon="heroicons:arrow-top-right-on-square" class="h-4 w-4" />
-            </a>
-          </div>
+              <div class="flex flex-wrap gap-2">
+                <button
+                  v-if="liveStatus === 'transmissor'"
+                  class="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-300 bg-gray-100 px-4 py-2.5 text-sm font-semibold text-gray-700 hover:bg-gray-200 transition-colors"
+                  @click="alternarCamera"
+                >
+                  <Icon icon="heroicons:arrow-path" class="h-4 w-4" />
+                  Virar Câmera
+                </button>
 
-          <!-- Como assistir -->
-          <div class="mt-12">
-            <h2 class="font-serif text-2xl font-bold text-[#1E3A5F] mb-8 text-center">
-              Como Participar de um Culto ao Vivo
-            </h2>
-
-            <HowToSteps :steps="howToSteps" />
+                <button
+                  class="inline-flex items-center justify-center gap-2 rounded-xl bg-[#EF4444] px-5 py-2.5 text-sm font-semibold text-white hover:bg-red-600 transition-colors"
+                  @click="encerrarOuSair"
+                >
+                  <Icon icon="heroicons:stop-circle" class="h-4 w-4" />
+                  {{ liveStatus === 'transmissor' ? 'Encerrar Transmissão' : 'Sair da Live' }}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
-        <EmptyStreamState v-else @watch-recorded="onWatchRecorded" />
+        <!-- Como assistir -->
+        <div class="mt-12">
+          <h2 class="font-serif text-2xl font-bold text-[#1E3A5F] mb-8 text-center">
+            Como Participar de um Culto ao Vivo
+          </h2>
+
+          <HowToSteps :steps="howToSteps" />
+        </div>
       </div>
 
       <!-- Gravações -->
@@ -305,7 +505,7 @@ useSeoMeta({
       </div>
     </div>
 
-    <!-- Player -->
+    <!-- Player das Gravações -->
     <Modal v-model="playerOpen" :title="playing?.title" size="xl">
       <VideoPlayer
         v-if="playing?.videoSrc"
@@ -324,3 +524,4 @@ useSeoMeta({
     </Modal>
   </div>
 </template>
+
