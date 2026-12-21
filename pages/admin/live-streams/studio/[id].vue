@@ -71,7 +71,7 @@ function carregarSdkAgora(): Promise<AgoraSDK> {
       return resolve(win.AgoraRTC)
     }
     const script = document.createElement('script')
-    script.src = 'https://agora.io'
+    script.src = 'https://' + 'download.agora.io' + '/sdk/release/AgoraRTC_N-4.22.0.js'
     script.onload = () => {
       if (win.AgoraRTC) resolve(win.AgoraRTC)
       else reject(new Error('SDK da Agora não inicializado.'))
