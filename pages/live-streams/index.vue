@@ -30,7 +30,7 @@ function carregarSdkAgora(): Promise<any> {
       return resolve((window as any).AgoraRTC)
     }
     const script = document.createElement('script')
-    script.src = 'https://agora.io'
+    script.src = 'https://' + 'download.agora.io' + '/sdk/release/AgoraRTC_N-4.22.0.js'
     script.onload = () => resolve((window as any).AgoraRTC)
     script.onerror = () => reject(new Error('Falha ao carregar o motor de vídeo.'))
     document.head.appendChild(script)
